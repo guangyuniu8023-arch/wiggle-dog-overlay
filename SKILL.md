@@ -27,7 +27,12 @@ license: "MIT"
      - **优先找可“坐上去”的天然落脚点（`anchor: "bottom-center"`）**：小狗底部平贴边缘，非常适合蹲坐在栏杆、窗框横梁、桌沿、沙发背、屋檐、车顶、海平面/山脊线、杯口、人物肩头或宠物头顶空白处（`bottom-center` 会将小狗实心底线贴齐 `y` 坐标）。
      - **或放在干净留白区悬浮点缀（`anchor: "center"`）**：蓝天、海面、素色墙面、虚化背景、草地或人物身侧最干净的一侧空白处。
      - **硬性避让**：绝不遮挡人脸、眼睛、宠物五官、核心主体焦点或画面内重要文字；四边留安全距离（通常 `x` 在 `0.10~0.90`、`y` 在 `0.10~0.90`），多只之间互不重叠。
-   - **显色与大小**：小落脚点（肩头、宠物头顶、窗框、杯口）用 `scale: 0.58~0.85`，开阔背景可用 `0.90~1.20`。默认 `--color auto` 与 `--shadow auto` 对**每一只小狗独立采样其可见区域中位数亮度**：常规/暗色/蓝天背景输出纯白 `#FFFFFF` 且无暗影；较亮背景自动补柔和暗影；极亮阴天/白墙/雪地自动切深炭灰 `#1E1E22` 保持轮廓锐利（也可对单只单独指定 `color`）。
+   - **大小必须随素材景别与空间动态变化（严禁每张图都用差不多大的默认比例）**：
+     - **微缩袖珍（`scale: 0.50~0.72`）**：远景小人物肩头/头顶、杯口、窄窗格、书本/包沿、画面元素密集的紧凑空隙（小巧精致、符合真实透视比例，不喧宾夺主）。
+     - **常规自然（`scale: 0.85~1.08`）**：中景人像留白侧、中等窗框/栏杆、常规室内与街拍照。
+     - **大胆主角感（`scale: 1.20~1.45`）**：大面积蓝天、开阔海面、草地、纯色极简墙面、主体很小的远景大留白照片（放大增强趣味张力，避免显得小气）。
+     - **放 2~3 只时拉开明显大小反差**：例如主 `1.18` + 次 `0.68`，或 `1.25 / 0.85 / 0.56`，绝不要几只差不多大；**也可直接省略 `scale`（默认 `auto`）**，脚本会用 OpenCV 距离变换按每只小狗所在局部无遮挡口袋大小在 `0.55~1.45` 之间自动定尺寸。
+   - **自适应显色**：默认 `--color auto` 与 `--shadow auto` 对**每一只小狗独立采样其可见区域中位数亮度**：常规/暗色/蓝天背景输出纯白 `#FFFFFF` 且无暗影；较亮背景自动补柔和暗影；极亮阴天/白墙/雪地自动切深炭灰 `#1E1E22` 保持轮廓锐利（也可对单只单独指定 `color`）。
    - **视频素材或交给脚本自动分析时**：可省略 `--dogs`（或传 `--dogs auto`），脚本会自动跨时间抽取多帧，利用 OpenCV 人脸/宠物脸/人物保护、CIE Lab 显著性、Canny+Hough 水平支撑线与帧间运动避让，按“默认 1 只、极开阔才放 2~3 只”的原则自动选位。
 3. **选择声音模式 (`--audio`)**：
    - **图片输入**：默认 `--audio reference`，无损复用随包内置抖音原版配乐 `assets/reference.m4a`（15.23 秒，含 0.27 秒起拍踩点定格）。
@@ -51,19 +56,22 @@ python3 '<包相对路径>/scripts/render.py' --input '<素材相对路径>' --o
 ## 常用命令示例
 
 ```text
-# 1. 默认常见场景（1 只）：单人照/自拍/普通风景，放在最干净的一处留白或落脚点
-python3 '<包相对路径>/scripts/render.py' --input 'inputs/portrait.jpg' --out 'outputs/result.mp4' --dogs '[{"x": 0.175, "y": 0.33, "scale": 0.92, "anchor": "center"}]'
+# 1. 默认常见场景（1 只）：省略 scale 由 OpenCV 自动按留白口袋定大小，或按景别手动指定
+python3 '<包相对路径>/scripts/render.py' --input 'inputs/portrait.jpg' --out 'outputs/result.mp4' --dogs '[{"x": 0.175, "y": 0.33, "anchor": "center"}]'
 
-# 2. 单只实景借位（1 只）：例如蹲坐在栏杆/桌沿/窗框上（bottom-center 贴齐边缘）
-python3 '<包相对路径>/scripts/render.py' --input 'inputs/balcony.jpg' --out 'outputs/result.mp4' --dogs '[{"x": 0.74, "y": 0.62, "scale": 0.88, "anchor": "bottom-center"}]'
+# 2. 开阔大留白天空/海景（1 只大图主角感）：放大至 1.32 更有治愈冲击力
+python3 '<包相对路径>/scripts/render.py' --input 'inputs/seaside.jpg' --out 'outputs/result.mp4' --dogs '[{"x": 0.50, "y": 0.34, "scale": 1.32, "anchor": "center"}]'
 
-# 3. 双主体/双互动场景（2 只）：例如人与宠物同框，肩头 + 宠物头顶一大一小镜像摇摆
-python3 '<包相对路径>/scripts/render.py' --input 'inputs/dog.jpg' --out 'outputs/result.mp4' --dogs '[{"x": 0.82, "y": 0.63, "scale": 0.84, "anchor": "bottom-center"}, {"x": 0.265, "y": 0.568, "scale": 0.68, "anchor": "bottom-center", "flip": true}]'
+# 3. 紧凑小落脚点借位（1 只袖珍微缩）：例如蹲坐在杯口/窄窗格/远景栏杆上
+python3 '<包相对路径>/scripts/render.py' --input 'inputs/coffee.jpg' --out 'outputs/result.mp4' --dogs '[{"x": 0.68, "y": 0.58, "scale": 0.62, "anchor": "bottom-center"}]'
 
-# 4. 极开阔多格大场景（3 只上限）：例如全景窗景，两只坐窗框横梁、一只在天空错落呼应
-python3 '<包相对路径>/scripts/render.py' --input 'inputs/city.jpg' --out 'outputs/result.mp4' --dogs '[{"x": 0.355, "y": 0.236, "scale": 0.82, "anchor": "bottom-center"}, {"x": 0.488, "y": 0.435, "scale": 0.68, "anchor": "center", "flip": true}, {"x": 0.918, "y": 0.236, "scale": 0.60, "anchor": "bottom-center", "offset": 0.17}]'
+# 4. 双主体/双互动场景（2 只，大小明显错开）：例如人与宠物同框，肩头 + 宠物头顶一大一小镜像摇摆
+python3 '<包相对路径>/scripts/render.py' --input 'inputs/dog.jpg' --out 'outputs/result.mp4' --dogs '[{"x": 0.82, "y": 0.63, "scale": 0.92, "anchor": "bottom-center"}, {"x": 0.265, "y": 0.568, "scale": 0.62, "anchor": "bottom-center", "flip": true}]'
 
-# 5. 视频或全自动 OpenCV 内容分析选位（省略 --dogs，默认 1 只，极开阔才自动放 2~3 只）
+# 5. 极开阔多格大场景（3 只上限，大中小透视错落）：例如全景窗景
+python3 '<包相对路径>/scripts/render.py' --input 'inputs/city.jpg' --out 'outputs/result.mp4' --dogs '[{"x": 0.355, "y": 0.236, "scale": 1.02, "anchor": "bottom-center"}, {"x": 0.488, "y": 0.435, "scale": 0.74, "anchor": "center", "flip": true}, {"x": 0.918, "y": 0.236, "scale": 0.58, "anchor": "bottom-center", "offset": 0.17}]'
+
+# 6. 视频或全自动 OpenCV 内容分析选位与自适应缩放（省略 --dogs）
 python3 '<包相对路径>/scripts/render.py' --input 'inputs/clip.mp4' --out 'outputs/result.mp4' --audio mix --bgm-volume 0.75
 ```
 
@@ -79,7 +87,7 @@ python3 '<包相对路径>/scripts/render.py' --input 'inputs/clip.mp4' --out 'o
 | `--max-dogs` | `3` | 自动模式数量上限（1~3，硬上限 3） |
 | `--x`, `--y` | 无 | 可选单只显式归一化坐标 `0.0~1.0`（须成对传入；省略时自动根据画面内容选位） |
 | `--anchor` | `center` | 默认锚点：`center`、`bottom-center`（底边贴齐支撑面）、`top-center` |
-| `--scale` | `1.0` | 默认缩放倍率（`1.0` 对应参考视频比例） |
+| `--scale` | `auto` | 默认缩放倍率：`auto`（OpenCV 距离变换按每只所在局部空间在 `0.55~1.45` 自动适配）或显式数值如 `0.62`、`1.30` |
 | `--flip` | 关 | 默认水平镜像翻转小狗 |
 | `--color` | `auto` | 默认线条颜色：`auto`（常规/蓝天/暗色背景用纯白 `#FFFFFF`，极亮阴天/白墙局部自动切深炭灰 `#1E1E22`）或指定 `#RRGGBB` |
 | `--opacity` | `1.0` | 默认叠加不透明度 `0.0~1.0` |

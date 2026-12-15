@@ -55,7 +55,7 @@ MAX_IMAGE_FRAME_CACHE = 60
 class DogSpec:
     x: float
     y: float
-    scale: float = 1.0
+    scale: Optional[float] = None  # None = 'auto' (OpenCV local pocket sizing 0.55..1.45)
     anchor: str = "center"
     flip: bool = False
     offset: float = 0.0
@@ -146,6 +146,15 @@ def parse_bool(val: Any) -> bool:
     if s in ("0", "false", "no", "n", "off", ""):
         return False
     raise ValueError(f"Invalid boolean value: {val!r}")
+
+
+def parse_scale_opt(val: Any) -> Optional[float]:
+    """Parse scale as 'auto'/None or explicit float clamped to [0.25, 3.0]."""
+    if val is None:
+        return None
+    if isinstance(val, str) and val.strip().lower() in ("", "auto"):
+        return None
+    return float(np.clip(float(val), 0.25, 3.0))
 
 
 def parse_hex_color(color_str: str) -> Tuple[int, int, int]:
@@ -814,8 +823,97 @@ def _evaluate_grid_candidates(
     return candidates
 
 
+def _build_free_distance_map(integrals: dict[str, np.ndarray]) -> Tuple[np.ndarray, Optional[np.ndarray]]:
+    """Build physical-obstacle free-space mask and OpenCV L2 distance transform (in working pixels)."""
+    hf = np.diff(np.diff(integrals["hard_face"], axis=0), axis=1)
+    sp = np.diff(np.diff(integrals["soft_protect"], axis=0), axis=1)
+    busy = np.diff(np.diff(integrals["busy"], axis=0), axis=1)
+    mot = np.diff(np.diff(integrals["motion"], axis=0), axis=1)
+    free = ((hf < 0.05) & (sp < 0.45) & (busy < 0.28) & (mot < 0.20)).astype(np.uint8) * 255
+    if cv2 is not None:
+        k5 = np.ones((5, 5), dtype=np.uint8)
+        free = cv2.morphologyEx(free, cv2.MORPH_OPEN, k5)
+        free[0, :] = 0
+        free[-1, :] = 0
+        free[:, 0] = 0
+        free[:, -1] = 0
+        dist = cv2.distanceTransform(free, cv2.DIST_L2, 5)
+        return free, dist
+    free[0, :] = 0
+    free[-1, :] = 0
+    free[:, 0] = 0
+    free[:, -1] = 0
+    return free, None
+
+
+def _estimate_local_scale(
+    free: np.ndarray,
+    dist: Optional[np.ndarray],
+    x_norm: float,
+    y_norm: float,
+    anchor: str,
+    base_h_work: float,
+    min_scale: float = 0.55,
+    max_scale: float = 1.45,
+) -> float:
+    """Measure the obstacle-free pocket size at (x_norm, y_norm) to pick a content-tailored scale."""
+    wh, ww = free.shape
+    px = int(np.clip(round(x_norm * ww), 1, ww - 2))
+    py = int(np.clip(round(y_norm * wh), 1, wh - 2))
+    pad = max(4, int(round(min(ww, wh) * 0.025)))
+
+    def local_radius(cx_p: int, cy_p: int) -> float:
+        if dist is not None:
+            y0, y1 = max(0, cy_p - pad), min(wh, cy_p + pad + 1)
+            x0, x1 = max(0, cx_p - pad), min(ww, cx_p + pad + 1)
+            return float(dist[y0:y1, x0:x1].max())
+        # Pure NumPy 4-ray fallback when cv2 is absent
+        row = free[cy_p, :]
+        col = free[:, cx_p]
+        left_d = next((d for d in range(1, cx_p + 1) if row[cx_p - d] == 0), cx_p)
+        right_d = next((d for d in range(1, ww - cx_p) if row[cx_p + d] == 0), ww - 1 - cx_p)
+        up_d = next((d for d in range(1, cy_p + 1) if col[cy_p - d] == 0), cy_p)
+        down_d = next((d for d in range(1, wh - cy_p) if col[cy_p + d] == 0), wh - 1 - cy_p)
+        return float(min(left_d, right_d, up_d, down_d))
+
+    if anchor == "bottom-center":
+        col_x0, col_x1 = max(0, px - pad), min(ww, px + pad + 1)
+        start_y = max(0, py - max(8, int(round(wh * 0.03))))
+        up_limit = 0
+        for y in range(start_y, -1, -1):
+            if float(free[y, col_x0:col_x1].mean()) < 80.0:
+                up_limit = y
+                break
+        clear_up = max(14.0, float(py - up_limit))
+        mid_y = int(np.clip(round(py - 0.50 * min(clear_up, base_h_work * 1.45)), 1, wh - 2))
+        r_mid = local_radius(px, mid_y)
+        avail_h = min(clear_up * 0.82, max(2.0 * r_mid * 0.95, clear_up * 0.62))
+    elif anchor == "top-center":
+        col_x0, col_x1 = max(0, px - pad), min(ww, px + pad + 1)
+        start_y = min(wh - 1, py + max(8, int(round(wh * 0.03))))
+        down_limit = wh - 1
+        for y in range(start_y, wh):
+            if float(free[y, col_x0:col_x1].mean()) < 80.0:
+                down_limit = y
+                break
+        clear_dn = max(14.0, float(down_limit - py))
+        mid_y = int(np.clip(round(py + 0.50 * min(clear_dn, base_h_work * 1.45)), 1, wh - 2))
+        r_mid = local_radius(px, mid_y)
+        avail_h = min(clear_dn * 0.82, max(2.0 * r_mid * 0.95, clear_dn * 0.62))
+    else:
+        r_local = local_radius(px, py)
+        avail_h = 2.0 * r_local * 0.86
+
+    raw_s = avail_h / max(1.0, base_h_work)
+    return round(float(np.clip(raw_s, min_scale, max_scale)), 3)
+
+
 def auto_plan_dogs(
-    sample_frames: Sequence[np.ndarray],
+    ww: int,
+    wh: int,
+    integrals: dict[str, np.ndarray],
+    free: np.ndarray,
+    dist: Optional[np.ndarray],
     out_w: int,
     out_h: int,
     sprite_src_w: int,
@@ -825,24 +923,25 @@ def auto_plan_dogs(
     requested_count: Optional[int],
     max_dogs: int,
 ) -> list[DogSpec]:
-    """Choose 1 to 3 content-aware puppy placements (strong 1-dog default; 2-3 only on truly spacious scenes)."""
+    """Choose 1 to 3 content-aware puppy placements with local-pocket adaptive sizing."""
     max_allowed = max(1, min(MAX_DOGS_LIMIT, max_dogs))
     if requested_count is not None:
         max_allowed = max(1, min(MAX_DOGS_LIMIT, requested_count))
 
-    ww, wh, integrals = _analyze_content_maps(sample_frames)
     height_ratio = float(meta["height_ratio_min_dim"])
     base_bottom_ratio = float(meta.get("base_bottom_ratio", 0.945))
-    base_scale = float(defaults["scale"])
+    explicit_scale: Optional[float] = defaults["scale"]
+    probe_scale = explicit_scale if explicit_scale is not None else 1.0
+    base_h_work = height_ratio * min(ww, wh)
     aspect_ratio = out_w / float(out_h)
 
     def sprite_dims_work(scale_val: float) -> Tuple[int, int]:
-        sh = max(16, int(round(height_ratio * min(ww, wh) * scale_val)))
+        sh = max(16, int(round(base_h_work * scale_val)))
         sw = max(16, int(round(sh * (sprite_src_w / float(sprite_src_h)))))
         return sw, sh
 
-    # Probe global spaciousness using base scale
-    sw0, sh0 = sprite_dims_work(base_scale)
+    # Probe global spaciousness
+    sw0, sh0 = sprite_dims_work(probe_scale)
     probe_cands = _evaluate_grid_candidates(ww, wh, integrals, sw0, sh0, base_bottom_ratio, defaults["color"])
     clean_cands = [
         c
@@ -855,17 +954,29 @@ def auto_plan_dogs(
     ]
     clean_ratio = len(clean_cands) / float(max(1, len(probe_cands)))
 
-    if clean_ratio >= 0.42:
-        scale_1 = base_scale * 1.00
-    elif clean_ratio >= 0.18:
-        scale_1 = base_scale * 0.92
-    else:
-        scale_1 = base_scale * 0.82
+    probe_cands.sort(key=lambda c: c["score"], reverse=True)
+    best_probe = probe_cands[0]
 
+    # Pick Dog #1 scale from its actual obstacle-free pocket size (0.55..1.45) unless user pinned --scale
+    if explicit_scale is not None:
+        scale_1 = explicit_scale
+    else:
+        scale_1 = _estimate_local_scale(
+            free, dist, best_probe["x"], best_probe["y"], best_probe["anchor"], base_h_work, 0.56, 1.45
+        )
+        # Re-evaluate placement cleanly at the tailored scale so edge/ledge fit is exact
+        sw1, sh1 = sprite_dims_work(scale_1)
+        cands_1 = _evaluate_grid_candidates(ww, wh, integrals, sw1, sh1, base_bottom_ratio, defaults["color"])
+        cands_1.sort(key=lambda c: c["score"], reverse=True)
+        best_1 = cands_1[0]
+        scale_1 = _estimate_local_scale(
+            free, dist, best_1["x"], best_1["y"], best_1["anchor"], base_h_work, 0.56, 1.45
+        )
+    if explicit_scale is not None:
+        best_1 = best_probe
     sw1, sh1 = sprite_dims_work(scale_1)
-    cands_1 = _evaluate_grid_candidates(ww, wh, integrals, sw1, sh1, base_bottom_ratio, defaults["color"])
-    cands_1.sort(key=lambda c: c["score"], reverse=True)
-    best_1 = cands_1[0]
+    best_1["sw"] = sw1
+    best_1["sh"] = sh1
 
     chosen: list[Tuple[dict[str, Any], DogSpec]] = []
     dog1 = DogSpec(
@@ -907,8 +1018,8 @@ def auto_plan_dogs(
     # Dog #2: strong 1-dog default; only add a 2nd when truly spacious or explicitly requested
     want_second = (requested_count is not None and requested_count >= 2) or (clean_ratio >= 0.42)
     if want_second:
-        scale_2 = max(0.58 * base_scale, scale_1 * 0.78)
-        sw2, sh2 = sprite_dims_work(scale_2)
+        scale_2_init = max(0.52, scale_1 * 0.72)
+        sw2, sh2 = sprite_dims_work(scale_2_init)
         cands_2 = _evaluate_grid_candidates(ww, wh, integrals, sw2, sh2, base_bottom_ratio, defaults["color"])
 
         scored_2: list[Tuple[float, dict[str, Any]]] = []
@@ -936,10 +1047,17 @@ def auto_plan_dogs(
         if scored_2:
             scored_2.sort(key=lambda item: item[0], reverse=True)
             best_2 = scored_2[0][1]
+            if explicit_scale is None:
+                local_s2 = _estimate_local_scale(
+                    free, dist, best_2["x"], best_2["y"], best_2["anchor"], base_h_work, 0.52, 1.15
+                )
+                scale_2 = round(max(0.52, min(local_s2, scale_1 * 0.76)), 3)
+            else:
+                scale_2 = round(scale_2_init, 3)
             dog2 = DogSpec(
                 x=round(best_2["x"], 4),
                 y=round(best_2["y"], 4),
-                scale=round(scale_2, 3),
+                scale=scale_2,
                 anchor=best_2["anchor"],
                 flip=not dog1.flip,
                 offset=float(defaults["offset"]),
@@ -961,8 +1079,8 @@ def auto_plan_dogs(
         )
     )
     if want_third:
-        scale_3 = max(0.54 * base_scale, scale_1 * 0.66)
-        sw3, sh3 = sprite_dims_work(scale_3)
+        scale_3_init = max(0.48, scale_1 * 0.58)
+        sw3, sh3 = sprite_dims_work(scale_3_init)
         cands_3 = _evaluate_grid_candidates(ww, wh, integrals, sw3, sh3, base_bottom_ratio, defaults["color"])
 
         scored_3: list[Tuple[float, dict[str, Any]]] = []
@@ -985,10 +1103,17 @@ def auto_plan_dogs(
         if scored_3:
             scored_3.sort(key=lambda item: item[0], reverse=True)
             best_3 = scored_3[0][1]
+            if explicit_scale is None:
+                local_s3 = _estimate_local_scale(
+                    free, dist, best_3["x"], best_3["y"], best_3["anchor"], base_h_work, 0.48, 0.95
+                )
+                scale_3 = round(max(0.48, min(local_s3, scale_1 * 0.62)), 3)
+            else:
+                scale_3 = round(scale_3_init, 3)
             dog3 = DogSpec(
                 x=round(best_3["x"], 4),
                 y=round(best_3["y"], 4),
-                scale=round(scale_3, 3),
+                scale=scale_3,
                 anchor=best_3["anchor"],
                 flip=dog1.flip,
                 offset=round((float(defaults["offset"]) + 0.17) % 1.0, 3),
@@ -1010,7 +1135,7 @@ def _build_dog_spec_from_dict(item: dict[str, Any], defaults: dict[str, Any], in
 
     x = float(np.clip(float(item["x"]), 0.0, 1.0))
     y = float(np.clip(float(item["y"]), 0.0, 1.0))
-    scale = float(np.clip(float(item.get("scale", defaults["scale"])), 0.2, 3.0))
+    scale = parse_scale_opt(item["scale"]) if "scale" in item else defaults["scale"]
     anchor = str(item.get("anchor", defaults["anchor"])).strip().lower()
     if anchor not in VALID_ANCHORS:
         raise ValueError(f"Dog #{index + 1} invalid anchor {anchor!r}. Choose from {VALID_ANCHORS}.")
@@ -1124,7 +1249,8 @@ def prepare_dogs(
 
     prepared: list[PreparedDog] = []
     for spec in specs:
-        target_h = max(24, int(round(height_ratio * min_dim * spec.scale)))
+        eff_scale = spec.scale if spec.scale is not None else 1.0
+        target_h = max(24, int(round(height_ratio * min_dim * eff_scale)))
         target_w = max(24, int(round(target_h * (sprite_src_w / float(sprite_src_h)))))
         left_x, top_y = compute_placement(
             out_w, out_h, target_w, target_h, spec.x, spec.y, spec.anchor, base_bottom_ratio
@@ -1461,7 +1587,11 @@ def main() -> int:
         default=meta["default_anchor"],
         help="Default anchor point for dogs (center, bottom-center, top-center).",
     )
-    parser.add_argument("--scale", type=float, default=1.0, help="Default size multiplier (default 1.0).")
+    parser.add_argument(
+        "--scale",
+        default="auto",
+        help="Default size multiplier: 'auto' (adapts 0.55..1.45 to local free space via OpenCV distance transform) or explicit float.",
+    )
     parser.add_argument("--flip", action="store_true", help="Horizontally mirror by default.")
     parser.add_argument(
         "--color",
@@ -1529,7 +1659,7 @@ def main() -> int:
         raise ValueError(f"--max-dogs must be between 1 and {MAX_DOGS_LIMIT}.")
 
     defaults = {
-        "scale": float(np.clip(args.scale, 0.2, 3.0)),
+        "scale": parse_scale_opt(args.scale),
         "anchor": args.anchor,
         "flip": bool(args.flip),
         "offset": float(args.offset),
@@ -1610,11 +1740,26 @@ def main() -> int:
         eff_sample_dur = min(src_dur, target_dur) if (src_dur > 0 and target_dur > 0) else max(src_dur, target_dur)
         sample_frames = sample_video_frames(ffmpeg, input_path, crop_filter, out_w, out_h, eff_sample_dur)
 
+    need_content_maps = (explicit_dogs is None) or any(d.scale is None for d in explicit_dogs)
+    if need_content_maps:
+        ww, wh, integrals = _analyze_content_maps(sample_frames)
+        free_mask, dist_map = _build_free_distance_map(integrals)
+    else:
+        ww, wh, integrals, free_mask, dist_map = 0, 0, {}, np.empty((0, 0), dtype=np.uint8), None
+
     if explicit_dogs is not None:
         dog_specs = explicit_dogs
+        base_h_work = float(meta["height_ratio_min_dim"]) * min(ww, wh) if ww > 0 else 1.0
+        for d in dog_specs:
+            if d.scale is None:
+                d.scale = _estimate_local_scale(free_mask, dist_map, d.x, d.y, d.anchor, base_h_work, 0.55, 1.45)
     else:
         dog_specs = auto_plan_dogs(
-            sample_frames=sample_frames,
+            ww=ww,
+            wh=wh,
+            integrals=integrals,
+            free=free_mask,
+            dist=dist_map,
             out_w=out_w,
             out_h=out_h,
             sprite_src_w=sprite_src_w,

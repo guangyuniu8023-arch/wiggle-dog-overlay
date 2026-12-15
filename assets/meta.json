@@ -9,8 +9,8 @@
   "intro_hold_frames": 8,
   "width": 148,
   "height": 145,
-  "default_x": 0.5,
-  "default_y": 0.35,
+  "base_bottom_ratio": 0.945,
   "default_anchor": "center",
-  "height_ratio_min_dim": 0.2014
+  "height_ratio_min_dim": 0.2014,
+  "max_dogs": 3
 }

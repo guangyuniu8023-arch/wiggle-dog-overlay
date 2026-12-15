@@ -1,0 +1,16 @@
+{
+  "source_video_id": "7715431382768950271",
+  "title": "看见小狗的样子烦恼就走了 · 开心摇摆小狗",
+  "fps": 30.0,
+  "cycle_frame_count": 30,
+  "cycle_duration_sec": 1.0,
+  "ref_frame_count": 457,
+  "ref_duration_sec": 15.2333,
+  "intro_hold_frames": 8,
+  "width": 148,
+  "height": 145,
+  "default_x": 0.5,
+  "default_y": 0.35,
+  "default_anchor": "center",
+  "height_ratio_min_dim": 0.2014
+}

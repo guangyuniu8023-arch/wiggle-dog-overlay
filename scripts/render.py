@@ -1750,9 +1750,18 @@ def main() -> int:
     if explicit_dogs is not None:
         dog_specs = explicit_dogs
         base_h_work = float(meta["height_ratio_min_dim"]) * min(ww, wh) if ww > 0 else 1.0
-        for d in dog_specs:
+        auto_scaled_indices: list[int] = []
+        for idx_d, d in enumerate(dog_specs):
             if d.scale is None:
                 d.scale = _estimate_local_scale(free_mask, dist_map, d.x, d.y, d.anchor, base_h_work, 0.55, 1.45)
+                auto_scaled_indices.append(idx_d)
+        # Preserve pleasing primary > secondary > tertiary scale contrast when 2-3 dogs omit explicit scale
+        if len(dog_specs) >= 2 and len(auto_scaled_indices) >= 2:
+            lead_s = dog_specs[0].scale or 1.0
+            for idx_d in auto_scaled_indices[1:]:
+                cap_ratio = 0.78 if idx_d == 1 else 0.64
+                if (dog_specs[idx_d].scale or 1.0) > lead_s * (cap_ratio + 0.08):
+                    dog_specs[idx_d].scale = round(max(0.50, lead_s * cap_ratio), 3)
     else:
         dog_specs = auto_plan_dogs(
             ww=ww,
